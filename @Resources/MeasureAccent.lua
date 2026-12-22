@@ -1,19 +1,21 @@
--- Matches the bar background to the live Windows taskbar/accent colour and
+-- Matches the bar background and edge bevel to the live Windows taskbar and
 -- picks matching text colours for contrast.
 --
--- Background colour source (when UseAccentColor=1):
---   1. %LOCALAPPDATA%\InfobarTop\taskbar.color - the dominant background colour
---      sampled from the real Windows taskbar by InfobarAppBar.exe, so the bar
---      matches the taskbar exactly (including its translucent accent tint).
---   2. [MeasureAccentRaw] - the raw Windows accent colour, used as fallback.
---   3. BgColor from Variables.inc when UseAccentColor=0.
+-- Colour sources (when UseAccentColor=1), written once at startup by
+-- InfobarAppBar.exe:
+--   1. %LOCALAPPDATA%\InfobarTop\taskbar.color - the dominant taskbar background.
+--   2. %LOCALAPPDATA%\InfobarTop\taskbar.bevel - the taskbar's edge bevel.
+--   3. [MeasureAccentRaw] - the raw Windows accent colour, used as fallback.
+--   4. BgColor / BevelColor from Variables.inc when UseAccentColor=0.
 local lastFill = nil
+local lastBevel = nil
 local lastText = nil
 local lastDim = nil
 local lastAccent = nil
 
 function Initialize()
   lastFill = nil
+  lastBevel = nil
   lastText = nil
   lastDim = nil
   lastAccent = nil
@@ -30,10 +32,10 @@ function GetAccent()
   return r, g, b
 end
 
-function GetTaskbarColor()
+function ReadColorFile(name)
   local base = os.getenv("LOCALAPPDATA")
   if not base then return nil end
-  local f = io.open(base .. "\\InfobarTop\\taskbar.color", "r")
+  local f = io.open(base .. "\\InfobarTop\\" .. name, "r")
   if not f then return nil end
   local s = f:read("*all")
   f:close()
@@ -42,13 +44,6 @@ function GetTaskbarColor()
   if not r or not g or not b then return nil end
   if r < 0 or r > 255 or g < 0 or g > 255 or b < 0 or b > 255 then return nil end
   return r, g, b
-end
-
-function SetIfChanged(name, value, last)
-  if value ~= last then
-    SKIN:Bang("!SetVariable", name, value)
-  end
-  return value
 end
 
 function Update()
@@ -64,7 +59,7 @@ function Update()
   local useAccent = tonumber(SKIN:GetVariable("UseAccentColor", "1")) or 1
   local r, g, b
   if useAccent ~= 0 then
-    r, g, b = GetTaskbarColor()
+    r, g, b = ReadColorFile("taskbar.color")
     if not r then r, g, b = ar, ag, ab end
   end
 
@@ -77,11 +72,28 @@ function Update()
     fill = SKIN:GetVariable("BgColor", "0,0,0,235")
   end
 
+  local bevelColor
+  if useAccent ~= 0 then
+    local br, bg, bb = ReadColorFile("taskbar.bevel")
+    if br then
+      bevelColor = string.format("%d,%d,%d,255", br, bg, bb)
+    else
+      bevelColor = SKIN:GetVariable("BevelColor", "255,255,255,40")
+    end
+  else
+    bevelColor = SKIN:GetVariable("BevelColor", "255,255,255,40")
+  end
+
+  local changed = false
   if fill ~= lastFill then
     lastFill = fill
     SKIN:Bang("!SetVariable", "BarFillColor", fill)
-    SKIN:Bang("!UpdateMeter", "*")
-    SKIN:Bang("!Redraw")
+    changed = true
+  end
+  if bevelColor ~= lastBevel then
+    lastBevel = bevelColor
+    SKIN:Bang("!SetVariable", "BarBevelColor", bevelColor)
+    changed = true
   end
 
   local autoText = tonumber(SKIN:GetVariable("AutoTextColor", "1")) or 1
@@ -101,7 +113,6 @@ function Update()
     dimColor = SKIN:GetVariable("TextDim", "150,150,150,255")
   end
 
-  local changed = false
   if textColor ~= lastText then
     lastText = textColor
     SKIN:Bang("!SetVariable", "BarTextColor", textColor)

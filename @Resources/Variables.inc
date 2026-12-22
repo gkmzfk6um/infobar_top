@@ -12,6 +12,9 @@ BgColor=0,0,0,235
 ; Filled in automatically from the Windows accent / taskbar.
 AccentColor=1,133,116
 BarFillColor=1,133,116,235
+; Bar edge bevel. BarBevelColor is filled with the sampled taskbar bevel.
+BevelColor=255,255,255,40
+BarBevelColor=255,255,255,40
 TextColor=255,255,255,255
 TextDim=150,150,150,255
 ; 1 = choose text colours from the bar background so they match and stay readable.

@@ -274,6 +274,68 @@ static class InfobarAppBar
             r = (int)Math.Round((double)best.SumR / best.Count);
             g = (int)Math.Round((double)best.SumG / best.Count);
             b = (int)Math.Round((double)best.SumB / best.Count);
+            // All-black usually means the desktop is locked or the screen is off.
+            if (r == 0 && g == 0 && b == 0) return false;
+            return true;
+        }
+        catch { }
+        return false;
+    }
+
+    static void AddColorSample(IntPtr hdc, int x, int y, Dictionary<int, int> counts)
+    {
+        uint c = GetPixel(hdc, x, y);
+        if (c == 0xFFFFFFFF) return;
+        int cr = (int)(c & 0xFF), cg = (int)((c >> 8) & 0xFF), cb = (int)((c >> 16) & 0xFF);
+        int key = (cr << 16) | (cg << 8) | cb;
+        int n;
+        counts.TryGetValue(key, out n);
+        counts[key] = n + 1;
+    }
+
+    // Sample the taskbar's edge bevel: the 1px lighter line on its desktop-facing
+    // edge (top edge for a bottom taskbar, etc.).
+    static bool SampleTaskbarBevel(out int r, out int g, out int b)
+    {
+        r = g = b = 0;
+        try
+        {
+            APPBARDATA d = new APPBARDATA();
+            d.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+            if (SHAppBarMessage(5 /* ABM_GETTASKBARPOS */, ref d) == UIntPtr.Zero) return false;
+            int w = d.rc.R - d.rc.L, h = d.rc.B - d.rc.T;
+            if (w < 50 || h < 10) return false;
+
+            IntPtr hdc = GetDC(IntPtr.Zero);
+            if (hdc == IntPtr.Zero) return false;
+            Dictionary<int, int> counts = new Dictionary<int, int>();
+            try
+            {
+                if (d.uEdge == 3 || d.uEdge == 1)
+                {
+                    int y = d.uEdge == 3 ? d.rc.T : d.rc.B - 1;
+                    int step = Math.Max(4, w / 100);
+                    for (int x = d.rc.L + 2; x < d.rc.R - 2; x += step)
+                        AddColorSample(hdc, x, y, counts);
+                }
+                else
+                {
+                    int x = d.uEdge == 0 ? d.rc.R - 1 : d.rc.L;
+                    int step = Math.Max(4, h / 60);
+                    for (int y = d.rc.T + 2; y < d.rc.B - 2; y += step)
+                        AddColorSample(hdc, x, y, counts);
+                }
+            }
+            finally { ReleaseDC(IntPtr.Zero, hdc); }
+
+            int bestKey = 0, bestCount = 0;
+            foreach (KeyValuePair<int, int> kv in counts)
+                if (kv.Value > bestCount) { bestCount = kv.Value; bestKey = kv.Key; }
+            if (bestCount < 5) return false;
+            r = (bestKey >> 16) & 0xFF;
+            g = (bestKey >> 8) & 0xFF;
+            b = bestKey & 0xFF;
+            if (r == 0 && g == 0 && b == 0) return false;
             return true;
         }
         catch { }
@@ -294,10 +356,25 @@ static class InfobarAppBar
         catch { }
     }
 
+    static int _publishedBevelR = -1, _publishedBevelG = -1, _publishedBevelB = -1;
+    static void PublishTaskbarBevel(int r, int g, int b)
+    {
+        if (r == _publishedBevelR && g == _publishedBevelG && b == _publishedBevelB) return;
+        _publishedBevelR = r; _publishedBevelG = g; _publishedBevelB = b;
+        try
+        {
+            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfobarTop");
+            if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "taskbar.bevel"), r + "," + g + "," + b);
+        }
+        catch { }
+    }
+
     static void PublishTaskbarLook()
     {
         int r, g, b;
         if (SampleTaskbarColor(out r, out g, out b)) PublishTaskbarColor(r, g, b);
+        if (SampleTaskbarBevel(out r, out g, out b)) PublishTaskbarBevel(r, g, b);
     }
 
     static int PhysicalHeight(RECT mon)
