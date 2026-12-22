@@ -1,10 +1,10 @@
--- Reads the taskbar height detected by InfobarAppBar.exe (logical 96-DPI px)
--- and applies it to #ReserveHeight#, so the drawn bar is exactly as tall as
--- the Windows taskbar for the current display / scaling.
-local last = -1
+-- Reads the bar height detected by InfobarAppBar.exe (logical px for the
+-- monitor the bar is on) and applies it to #ReserveHeight#, so the drawn bar
+-- has the same physical pixel height as the Windows taskbar.
+local last = nil
 
 function Initialize()
-  last = -1
+  last = nil
 end
 
 function Update()
@@ -15,11 +15,11 @@ function Update()
   local s = f:read("*all")
   f:close()
   local n = tonumber(s)
-  if not n or n < 20 or n > 200 then return 0 end
-  n = math.floor(n + 0.5)
+  if not n or n < 10 or n > 250 then return 0 end
+  n = math.floor(n * 100 + 0.5) / 100
   if n ~= last then
     last = n
-    SKIN:Bang("!SetVariable", "ReserveHeight", tostring(n))
+    SKIN:Bang("!SetVariable", "ReserveHeight", string.format("%.2f", n))
     SKIN:Bang("!UpdateMeter", "*")
     SKIN:Bang("!Redraw")
   end
