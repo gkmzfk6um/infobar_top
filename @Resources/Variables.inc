@@ -31,6 +31,8 @@ FontHeight=13
 BarHeight=32
 ; Width of the power pill (H B L).
 PowerWidth=110
+; Animated highlight position (managed by MeasurePower.lua).
+HiX=0
 ; Width of the clock pill.
 ClockWidth=200
 
