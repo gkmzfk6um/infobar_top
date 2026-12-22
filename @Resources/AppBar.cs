@@ -1,0 +1,406 @@
+// InfobarAppBar.exe
+// Registers a shell AppBar along the top edge of a monitor so the desktop
+// work area is permanently reserved on that monitor, exactly like the
+// Windows taskbar. Maximized windows, Win+arrow snapping and edge snapping
+// all respect it because the shell owns the work-area calculation.
+//
+// Usage:
+//   InfobarAppBar.exe add <height> [monX monY monW monH]     reserve on that monitor (default: primary)
+//   InfobarAppBar.exe toggle <height> [monX monY monW monH]  reserve if not reserved, else release
+//   InfobarAppBar.exe remove                                 release
+//
+// A single instance stays resident and moves itself when "add" is called with
+// different coordinates, so moving the bar between monitors never restarts it.
+
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+static class InfobarAppBar
+{
+    const int WM_APP = 0x8000;
+    const int WM_CLOSE = 0x0010;
+    const int WM_DESTROY = 0x0002;
+
+    const int ABM_NEW = 0, ABM_REMOVE = 1, ABM_QUERYPOS = 2, ABM_SETPOS = 3;
+    const int ABN_STATECHANGE = 0, ABN_POSCHANGED = 1, ABN_FULLSCREENAPP = 2;
+    const int ABE_TOP = 1;
+
+    const uint WS_POPUP = 0x80000000;
+
+    const string MUTEX_NAME = "Local\\InfobarAppBarRunning";
+    const string REMOVE_EVENT = "Local\\InfobarAppBarRemove";
+    const string APPLY_EVENT = "Local\\InfobarAppBarApply";
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int L, T, R, B; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct APPBARDATA
+    {
+        public int cbSize;
+        public IntPtr hWnd;
+        public int uCallbackMessage;
+        public int uEdge;
+        public RECT rc;
+        public IntPtr lParam;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct WNDCLASS
+    {
+        public uint style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpszMenuName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpszClassName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int ptX; public int ptY; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct POINT { public int X, Y; }
+
+    delegate IntPtr WndProcDel(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern ushort RegisterClass(ref WNDCLASS wc);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+
+    [DllImport("user32.dll")] static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO mi);
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr hWnd, uint min, uint max);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG msg);
+    [DllImport("user32.dll")] static extern void PostQuitMessage(int code);
+
+
+    [DllImport("shell32.dll", SetLastError = true)]
+    static extern UIntPtr SHAppBarMessage(int msg, ref APPBARDATA data);
+
+    static IntPtr _hwnd;
+    static WndProcDel _proc;
+    static int _height;
+    static RECT _mon;
+    static Mutex _mutex;            // held for the whole process lifetime
+    static EventWaitHandle _removeEvent;
+    static EventWaitHandle _applyEvent;
+
+    static string ArgsFile
+    {
+        get
+        {
+            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfobarTop");
+            try { if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir); } catch { }
+            return System.IO.Path.Combine(dir, "appbar.args");
+        }
+    }
+
+    static RECT PrimaryRect()
+    {
+        MONITORINFO mi = new MONITORINFO();
+        mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+        GetMonitorInfo(MonitorFromPoint(new POINT { X = 0, Y = 0 }, 1 /* MONITOR_DEFAULTTOPRIMARY */), ref mi);
+        return mi.rcMonitor;
+    }
+
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+
+    // Locate the infobar_top skin window (a RainmeterMeterWindow) so the
+    // reservation can be based on where the bar actually is.
+    static bool TryFindBarWindow(out RECT found)
+    {
+        RECT result = new RECT();
+        bool got = false;
+        EnumWindows(delegate(IntPtr h, IntPtr l)
+        {
+            if (!IsWindowVisible(h)) return true;
+
+            System.Text.StringBuilder cls = new System.Text.StringBuilder(128);
+            GetClassName(h, cls, 128);
+            if (cls.ToString() != "RainmeterMeterWindow") return true;
+
+            RECT r;
+            if (!GetWindowRect(h, out r)) return true;
+
+            // A top bar: wide, short, and hugging the top edge of a monitor.
+            int w = r.R - r.L, hgt = r.B - r.T;
+            if (w < 400 || hgt > 300) return true;
+
+            MONITORINFO mi = new MONITORINFO();
+            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            GetMonitorInfo(MonitorFromPoint(new POINT { X = r.L + (w / 2), Y = r.T + (hgt / 2) }, 2), ref mi);
+            if (r.T - mi.rcMonitor.T > 120) return true;
+
+            result = r;
+            got = true;
+            return false;
+        }, IntPtr.Zero);
+
+        found = result;
+        return got;
+    }
+
+    static void RegisterAndPosition()
+    {
+        APPBARDATA abd = new APPBARDATA();
+        abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+        abd.hWnd = _hwnd;
+        abd.uCallbackMessage = WM_APP + 1;
+        SHAppBarMessage(ABM_NEW, ref abd);
+        SetPosition();
+    }
+
+    static void SetPosition()
+    {
+        APPBARDATA abd = new APPBARDATA();
+        abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+        abd.hWnd = _hwnd;
+        abd.uCallbackMessage = WM_APP + 1;
+        abd.uEdge = ABE_TOP;
+        abd.rc = new RECT { L = _mon.L, T = _mon.T, R = _mon.R, B = _mon.T + _height };
+        SHAppBarMessage(ABM_QUERYPOS, ref abd);
+        abd.rc.L = _mon.L;
+        abd.rc.R = _mon.R;
+        SHAppBarMessage(ABM_SETPOS, ref abd);
+    }
+
+    static void Remove()
+    {
+        APPBARDATA abd = new APPBARDATA();
+        abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+        abd.hWnd = _hwnd;
+        SHAppBarMessage(ABM_REMOVE, ref abd);
+    }
+
+    // Re-read the args file (written by a later "add") and re-apply in place.
+    static void ApplyArgsFile()
+    {
+        try
+        {
+            int h = _height;
+            RECT mon = _mon;
+
+            if (System.IO.File.Exists(ArgsFile))
+            {
+                string[] a = System.IO.File.ReadAllText(ArgsFile).Trim().Split(' ');
+                int ph, mx, my, mw, mh;
+                if (a.Length >= 5 &&
+                    int.TryParse(a[0], out ph) && int.TryParse(a[1], out mx) && int.TryParse(a[2], out my) &&
+                    int.TryParse(a[3], out mw) && int.TryParse(a[4], out mh) &&
+                    ph > 0 && ph <= 400 && mw > 100 && mh > 100)
+                {
+                    h = ph;
+                    mon = new RECT { L = mx, T = my, R = mx + mw, B = my + mh };
+                }
+            }
+
+            // Prefer the bar's own window position: it is authoritative even
+            // when Rainmeter still reports the old monitor after a move.
+            RECT bar;
+            if (TryFindBarWindow(out bar) && (bar.R - bar.L) > 100)
+            {
+                MONITORINFO mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                POINT centre = new POINT { X = bar.L + ((bar.R - bar.L) / 2), Y = bar.T + ((bar.B - bar.T) / 2) };
+                GetMonitorInfo(MonitorFromPoint(centre, 2), ref mi);
+                mon = mi.rcMonitor;
+            }
+
+            Apply(h, mon);
+        }
+        catch { }
+    }
+
+    // Apply a height/monitor, re-registering when the monitor changed (the shell
+    // corrupts the work area if an existing registration is re-posed elsewhere).
+    static void Apply(int h, RECT mon)
+    {
+        bool monitorChanged = (mon.L != _mon.L) || (mon.T != _mon.T) ||
+                              ((mon.R - mon.L) != (_mon.R - _mon.L)) || ((mon.B - mon.T) != (_mon.B - _mon.T));
+        _height = h;
+        _mon = mon;
+
+        if (monitorChanged) { Remove(); RegisterAndPosition(); }
+        else SetPosition();
+    }
+
+    static IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == WM_APP + 1)
+        {
+            int n = wParam.ToInt32();
+            if (n == ABN_STATECHANGE || n == ABN_POSCHANGED || n == ABN_FULLSCREENAPP) SetPosition();
+            return IntPtr.Zero;
+        }
+        if (msg == WM_APP + 2) { ApplyArgsFile(); return IntPtr.Zero; }   // moved
+        if (msg == WM_APP + 3) { ApplyArgsFile(); return IntPtr.Zero; }   // watchdog: re-detect + re-assert
+        if (msg == WM_CLOSE) { DestroyWindow(hWnd); return IntPtr.Zero; }
+        if (msg == WM_DESTROY) { Remove(); PostQuitMessage(0); return IntPtr.Zero; }
+        return DefWindowProc(hWnd, msg, wParam, lParam);
+    }
+
+    static void Run()
+    {
+        _proc = WndProc;
+        WNDCLASS wc = new WNDCLASS();
+        wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_proc);
+        wc.hInstance = GetModuleHandle(null);
+        wc.lpszClassName = "InfobarAppBarWindow";
+        RegisterClass(ref wc);
+
+        _hwnd = CreateWindowEx(0, "InfobarAppBarWindow", "", WS_POPUP, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+        RegisterAndPosition();
+
+        _removeEvent = new EventWaitHandle(false, EventResetMode.ManualReset, REMOVE_EVENT);
+        _removeEvent.Reset();
+        new Thread(delegate()
+        {
+            _removeEvent.WaitOne();
+            PostMessage(_hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+        }) { IsBackground = true }.Start();
+
+        // A later "add" with new coordinates signals here instead of restarting us.
+        _applyEvent = new EventWaitHandle(false, EventResetMode.AutoReset, APPLY_EVENT);
+        _applyEvent.Reset();
+        new Thread(delegate()
+        {
+            while (true)
+            {
+                _applyEvent.WaitOne();
+                PostMessage(_hwnd, WM_APP + 2, IntPtr.Zero, IntPtr.Zero);
+            }
+        }) { IsBackground = true }.Start();
+
+        // Re-assert periodically: the shell can recompute the work area shortly
+        // after (re)registration, which would silently drop the reservation.
+        new Thread(delegate()
+        {
+            while (true)
+            {
+                Thread.Sleep(1500);
+                PostMessage(_hwnd, WM_APP + 3, IntPtr.Zero, IntPtr.Zero);
+            }
+        }) { IsBackground = true }.Start();
+
+        MSG msg;
+        while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) DispatchMessage(ref msg);
+    }
+
+    // Take ownership of the single-instance mutex. Returns true and keeps the
+    // handle open for the process lifetime; false if another instance owns it.
+    static bool TryBecomeInstance()
+    {
+        bool createdNew;
+        Mutex m = new Mutex(true, MUTEX_NAME, out createdNew);
+        if (createdNew) { _mutex = m; return true; }
+
+        try
+        {
+            // Exists already: if its owner died, WaitOne throws AbandonedMutexException.
+            if (m.WaitOne(0)) { _mutex = m; return true; }
+        }
+        catch (AbandonedMutexException) { _mutex = m; return true; }
+
+        m.Dispose();
+        return false;
+    }
+
+    static void Signal(string eventName)
+    {
+        try
+        {
+            using (EventWaitHandle ev = EventWaitHandle.OpenExisting(eventName)) ev.Set();
+        }
+        catch { }
+    }
+
+    static int Main(string[] args)
+    {
+
+        string cmd = args.Length > 0 ? args[0].ToLowerInvariant() : "toggle";
+
+        if (cmd == "remove") { Signal(REMOVE_EVENT); return 0; }
+
+        int height = 46;
+        if (args.Length > 1) int.TryParse(args[1], out height);
+        if (height <= 0 || height > 400) height = 46;
+
+        // Rainmeter supplies the bar's monitor rect in its own (system DPI)
+        // coordinate space. Use its centre to resolve the real monitor rect,
+        // so a scaled secondary display is handled correctly.
+        RECT mon = PrimaryRect();
+        if (args.Length >= 6)
+        {
+            int mx, my, mw, mh;
+            if (int.TryParse(args[2], out mx) && int.TryParse(args[3], out my) &&
+                int.TryParse(args[4], out mw) && int.TryParse(args[5], out mh) &&
+                mw > 100 && mh > 100)
+            {
+                MONITORINFO mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                POINT centre = new POINT { X = mx + (mw / 2), Y = my + (mh / 2) };
+                GetMonitorInfo(MonitorFromPoint(centre, 2 /* MONITOR_DEFAULTTONEAREST */), ref mi);
+                mon = mi.rcMonitor;
+            }
+        }
+        else
+        {
+            // No coordinates given: follow the bar window itself. At startup
+            // Rainmeter may still report the primary monitor, but the window
+            // has already been placed on the saved monitor, so its own rect is
+            // the reliable answer.
+            RECT bar;
+            if (TryFindBarWindow(out bar) && (bar.R - bar.L) > 100)
+            {
+                MONITORINFO mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                POINT centre = new POINT { X = bar.L + ((bar.R - bar.L) / 2), Y = bar.T + ((bar.B - bar.T) / 2) };
+                GetMonitorInfo(MonitorFromPoint(centre, 2), ref mi);
+                mon = mi.rcMonitor;
+            }
+        }
+
+
+        // Record the requested geometry first, so a running instance can adopt it.
+        try { System.IO.File.WriteAllText(ArgsFile, height + " " + mon.L + " " + mon.T + " " + (mon.R - mon.L) + " " + (mon.B - mon.T)); } catch { }
+
+        if (cmd == "toggle" && !TryBecomeInstance()) { Signal(REMOVE_EVENT); return 0; }
+
+        if (!TryBecomeInstance())
+        {
+            // Already running: hand the new geometry over and let it move itself.
+            for (int i = 0; i < 40; i++)
+            {
+                Signal(APPLY_EVENT);
+                try { using (EventWaitHandle probe = EventWaitHandle.OpenExisting(APPLY_EVENT)) { return 0; } }
+                catch { Thread.Sleep(50); }
+            }
+            return 0;
+        }
+
+        _height = height;
+        _mon = mon;
+        Run();
+        return 0;
+    }
+}
