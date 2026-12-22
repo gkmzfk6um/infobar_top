@@ -22,9 +22,10 @@ PowerWidth=110
 ClockWidth=200
 
 ; ---- Work area (taskbar behaviour) ----
-; Height of the bar in pixels (logical, 96 DPI). 48 matches the default
-; Windows 11 taskbar height, so the bar is exactly as tall as the taskbar.
-; 0 = do not reserve any work area.
+; Height of the bar in logical (96 DPI) pixels. This is only the fallback /
+; initial value: the helper detects the real Windows taskbar height for the
+; current resolution and scaling (e.g. 48 on 100%, or the scaled equivalent)
+; and the skin follows it automatically. 0 = do not reserve any work area.
 ReserveHeight=48
 ; 1 = reserve the work area, 0 = leave Windows alone.
 Enabled=1

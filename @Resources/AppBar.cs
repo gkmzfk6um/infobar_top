@@ -176,6 +176,52 @@ static class InfobarAppBar
     // The skin passes a logical (96 DPI) height. Rainmeter scales the bar with
     // the display DPI, so the reservation must be scaled the same way or a
     // scaled monitor ends up with a window overlapping the bar.
+    // Detects the Windows taskbar thickness in logical (96 DPI) pixels from the
+    // live taskbar rect and the DPI of the monitor the taskbar sits on. Returns
+    // 0 when the taskbar is unavailable (e.g. auto-hidden to nothing) so the
+    // caller falls back to the configured height.
+    static int LogicalTaskbarHeight()
+    {
+        try
+        {
+            APPBARDATA d = new APPBARDATA();
+            d.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+            if (SHAppBarMessage(5 /* ABM_GETTASKBARPOS */, ref d) == UIntPtr.Zero) return 0;
+
+            int thickness;
+            if (d.uEdge == 1 || d.uEdge == 3) thickness = d.rc.B - d.rc.T;   // top / bottom taskbar
+            else thickness = d.rc.R - d.rc.L;                                // left / right taskbar
+
+            POINT centre = new POINT { X = d.rc.L + ((d.rc.R - d.rc.L) / 2), Y = d.rc.T + ((d.rc.B - d.rc.T) / 2) };
+            IntPtr hMon = MonitorFromPoint(centre, 2);
+            uint dx, dy;
+            int dpi = (GetDpiForMonitor(hMon, 0 /* MDT_EFFECTIVE_DPI */, out dx, out dy) == 0 && dx > 0) ? (int)dx : 96;
+
+            int logical = (int)Math.Round(thickness * 96.0 / dpi);
+            // Ignore nonsense sizes (auto-hidden taskbar reporting a few pixels).
+            if (logical < 20 || logical > 200) return 0;
+            return logical;
+        }
+        catch { }
+        return 0;
+    }
+
+    // Publish the detected logical height so the skin can draw its bar at the
+    // same height (the Lua measure reads this file and sets #ReserveHeight#).
+    static int _publishedHeight = -1;
+    static void PublishHeight(int logical)
+    {
+        if (logical <= 0 || logical == _publishedHeight) return;
+        _publishedHeight = logical;
+        try
+        {
+            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfobarTop");
+            if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "taskbar.height"), logical.ToString());
+        }
+        catch { }
+    }
+
     static int PhysicalHeight(RECT mon)
     {
         try
@@ -233,6 +279,9 @@ static class InfobarAppBar
                     mon = new RECT { L = mx, T = my, R = mx + mw, B = my + mh };
                 }
             }
+
+            int tb = LogicalTaskbarHeight();
+            if (tb > 0) { h = tb; PublishHeight(tb); }
 
             // Prefer the bar's own window position: it is authoritative even
             // when Rainmeter still reports the old monitor after a move.
@@ -367,6 +416,11 @@ static class InfobarAppBar
         int height = 48;
         if (args.Length > 1) int.TryParse(args[1], out height);
         if (height <= 0 || height > 400) height = 48;
+
+        // Match the real Windows taskbar height (varies with Windows settings
+        // and display scaling); fall back to the passed / default height.
+        int tb = LogicalTaskbarHeight();
+        if (tb > 0) { height = tb; PublishHeight(tb); }
 
         // Follow the bar window itself: it is authoritative even at startup,
         // when Rainmeter still reports the primary monitor for the variables.
