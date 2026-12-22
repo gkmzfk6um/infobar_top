@@ -5,7 +5,13 @@
 ; ===================================================================
 
 ; ---- Colours (R,G,B,A) ----
+; 1 = tint the bar background with the current Windows accent colour (live).
+; 0 = use BgColor below instead.
+UseAccentColor=1
 BgColor=0,0,0,235
+; Filled in automatically from the Windows accent colour.
+AccentColor=1,133,116
+BarFillColor=1,133,116,235
 TextColor=255,255,255,255
 TextDim=150,150,150,255
 
