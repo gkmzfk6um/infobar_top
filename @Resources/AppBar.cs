@@ -92,6 +92,9 @@ static class InfobarAppBar
     [DllImport("shell32.dll", SetLastError = true)]
     static extern UIntPtr SHAppBarMessage(int msg, ref APPBARDATA data);
 
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hMonitor, int dpiType, out uint dpiX, out uint dpiY);
+
     static IntPtr _hwnd;
     static WndProcDel _proc;
     static int _height;
@@ -170,6 +173,23 @@ static class InfobarAppBar
         SetPosition();
     }
 
+    // The skin passes a logical (96 DPI) height. Rainmeter scales the bar with
+    // the display DPI, so the reservation must be scaled the same way or a
+    // scaled monitor ends up with a window overlapping the bar.
+    static int PhysicalHeight(RECT mon)
+    {
+        try
+        {
+            POINT centre = new POINT { X = mon.L + ((mon.R - mon.L) / 2), Y = mon.T + ((mon.B - mon.T) / 2) };
+            IntPtr hMon = MonitorFromPoint(centre, 2);
+            uint dx, dy;
+            if (GetDpiForMonitor(hMon, 0 /* MDT_EFFECTIVE_DPI */, out dx, out dy) == 0 && dx > 0)
+                return (int)Math.Round(_height * (dx / 96.0));
+        }
+        catch { }
+        return _height;
+    }
+
     static void SetPosition()
     {
         APPBARDATA abd = new APPBARDATA();
@@ -177,7 +197,7 @@ static class InfobarAppBar
         abd.hWnd = _hwnd;
         abd.uCallbackMessage = WM_APP + 1;
         abd.uEdge = ABE_TOP;
-        abd.rc = new RECT { L = _mon.L, T = _mon.T, R = _mon.R, B = _mon.T + _height };
+        abd.rc = new RECT { L = _mon.L, T = _mon.T, R = _mon.R, B = _mon.T + PhysicalHeight(_mon) };
         SHAppBarMessage(ABM_QUERYPOS, ref abd);
         abd.rc.L = _mon.L;
         abd.rc.R = _mon.R;
@@ -336,51 +356,30 @@ static class InfobarAppBar
 
     static int Main(string[] args)
     {
+        // Per-monitor DPI aware so monitor and window rects are in real pixels
+        // and match Rainmeter (which scales its meters per display DPI).
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
 
         string cmd = args.Length > 0 ? args[0].ToLowerInvariant() : "toggle";
 
         if (cmd == "remove") { Signal(REMOVE_EVENT); return 0; }
 
-        int height = 46;
+        int height = 48;
         if (args.Length > 1) int.TryParse(args[1], out height);
-        if (height <= 0 || height > 400) height = 46;
+        if (height <= 0 || height > 400) height = 48;
 
-        // Rainmeter supplies the bar's monitor rect in its own (system DPI)
-        // coordinate space. Use its centre to resolve the real monitor rect,
-        // so a scaled secondary display is handled correctly.
+        // Follow the bar window itself: it is authoritative even at startup,
+        // when Rainmeter still reports the primary monitor for the variables.
         RECT mon = PrimaryRect();
-        if (args.Length >= 6)
+        RECT bar;
+        if (TryFindBarWindow(out bar) && (bar.R - bar.L) > 100)
         {
-            int mx, my, mw, mh;
-            if (int.TryParse(args[2], out mx) && int.TryParse(args[3], out my) &&
-                int.TryParse(args[4], out mw) && int.TryParse(args[5], out mh) &&
-                mw > 100 && mh > 100)
-            {
-                MONITORINFO mi = new MONITORINFO();
-                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
-                POINT centre = new POINT { X = mx + (mw / 2), Y = my + (mh / 2) };
-                GetMonitorInfo(MonitorFromPoint(centre, 2 /* MONITOR_DEFAULTTONEAREST */), ref mi);
-                mon = mi.rcMonitor;
-            }
+            MONITORINFO mi = new MONITORINFO();
+            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            POINT centre = new POINT { X = bar.L + ((bar.R - bar.L) / 2), Y = bar.T + ((bar.B - bar.T) / 2) };
+            GetMonitorInfo(MonitorFromPoint(centre, 2), ref mi);
+            mon = mi.rcMonitor;
         }
-        else
-        {
-            // No coordinates given: follow the bar window itself. At startup
-            // Rainmeter may still report the primary monitor, but the window
-            // has already been placed on the saved monitor, so its own rect is
-            // the reliable answer.
-            RECT bar;
-            if (TryFindBarWindow(out bar) && (bar.R - bar.L) > 100)
-            {
-                MONITORINFO mi = new MONITORINFO();
-                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
-                POINT centre = new POINT { X = bar.L + ((bar.R - bar.L) / 2), Y = bar.T + ((bar.B - bar.T) / 2) };
-                GetMonitorInfo(MonitorFromPoint(centre, 2), ref mi);
-                mon = mi.rcMonitor;
-            }
-        }
-
-
         // Record the requested geometry first, so a running instance can adopt it.
         try { System.IO.File.WriteAllText(ArgsFile, height + " " + mon.L + " " + mon.T + " " + (mon.R - mon.L) + " " + (mon.B - mon.T)); } catch { }
 

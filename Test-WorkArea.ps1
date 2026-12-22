@@ -77,7 +77,7 @@ public static class InfobarCheck
 
 $argsFile = Join-Path $env:LOCALAPPDATA 'InfobarTop\appbar.args'
 $expectedHeight = 46
-$iniPath = Join-Path $PSScriptRoot '..\@Resources\Variables.inc'
+$iniPath = Join-Path $PSScriptRoot '@Resources\Variables.inc'
 if (Test-Path $iniPath) {
     $m = Select-String -Path $iniPath -Pattern '^\s*ReserveHeight\s*=\s*(\d+)'
     if ($m) { $expectedHeight = [int]$m.Matches[0].Groups[1].Value }
@@ -125,24 +125,30 @@ if ($rmPid) {
 
 Write-Host ''
 if ($barRect) {
+    $barHeightPhysical = $barRect[3] - $barRect[1]
     $centreX = [int](($barRect[0] + $barRect[2]) / 2)
     $centreY = [int](($barRect[1] + $barRect[3]) / 2)
     $barMon = [InfobarCheck]::MonitorAt($centreX, $centreY)
-    Write-Host ("bar window                  : {0},{1}..{2},{3}" -f $barRect[0], $barRect[1], $barRect[2], $barRect[3])
+    Write-Host ("bar window                  : {0},{1}..{2},{3} ({4}px tall, physical)" -f $barRect[0], $barRect[1], $barRect[2], $barRect[3], $barHeightPhysical)
     Write-Host ("monitor under the bar       : {0}" -f $barMon) -ForegroundColor Green
+    Write-Host ("expected reservation        : {0}px physical (bar height; logical setting {1}px)" -f $barHeightPhysical, $expectedHeight)
 
     if ($barMon -match 'reservedTop=(\d+)') {
         $actual = [int]$Matches[1]
-        if ($actual -eq $expectedHeight) {
-            Write-Host ("RESULT: OK - reservation is {0}px on the bar's monitor" -f $actual) -ForegroundColor Green
-            exit 0
-        }
         if ($actual -eq 0) {
             Write-Host 'RESULT: FAIL - no reservation on the monitor the bar is on' -ForegroundColor Red
             exit 1
         }
-        Write-Host ("RESULT: FAIL - reservation is {0}px, expected {1}px" -f $actual, $expectedHeight) -ForegroundColor Red
-        exit 1
+        if ($actual -lt $barHeightPhysical) {
+            Write-Host ("RESULT: FAIL - reservation {0}px is smaller than the bar ({1}px): a window would overlap the bar" -f $actual, $barHeightPhysical) -ForegroundColor Red
+            exit 1
+        }
+        if ($actual -gt $barHeightPhysical) {
+            Write-Host ("RESULT: FAIL - reservation {0}px is larger than the bar ({1}px): a gap would show" -f $actual, $barHeightPhysical) -ForegroundColor Red
+            exit 1
+        }
+        Write-Host ("RESULT: OK - reservation is {0}px, matching the bar on its monitor" -f $actual) -ForegroundColor Green
+        exit 0
     }
 } else {
     Write-Host 'RESULT: could not identify the bar window' -ForegroundColor Red

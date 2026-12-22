@@ -15,16 +15,17 @@ FontHeight=13
 
 ; ---- Layout ----
 ; Height of the power/clock pills, in pixels.
-BarHeight=26
+BarHeight=32
 ; Width of the power pill (H B L).
 PowerWidth=110
 ; Width of the clock pill.
 ClockWidth=200
 
 ; ---- Work area (taskbar behaviour) ----
-; Pixels reserved at the top of the desktop so maximised windows stop
-; below the bar and the edge snaps like a taskbar. 0 = do not reserve.
-ReserveHeight=46
+; Height of the bar in pixels (logical, 96 DPI). 48 matches the default
+; Windows 11 taskbar height, so the bar is exactly as tall as the taskbar.
+; 0 = do not reserve any work area.
+ReserveHeight=48
 ; 1 = reserve the work area, 0 = leave Windows alone.
 Enabled=1
 
