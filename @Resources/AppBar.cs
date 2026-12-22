@@ -13,6 +13,7 @@
 // different coordinates, so moving the bar between monitors never restarts it.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -94,6 +95,9 @@ static class InfobarAppBar
 
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hMonitor, int dpiType, out uint dpiX, out uint dpiY);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr hdc, int x, int y);
 
     static IntPtr _hwnd;
     static WndProcDel _proc;
@@ -222,6 +226,83 @@ static class InfobarAppBar
         catch { }
     }
 
+    class ColorBin { public int Count; public long SumR, SumG, SumB; }
+
+    // Sample the live taskbar background so the skin can match its visible
+    // colour exactly (the accent-tinted, composited colour, not the raw accent).
+    static bool SampleTaskbarColor(out int r, out int g, out int b)
+    {
+        r = g = b = 0;
+        try
+        {
+            APPBARDATA d = new APPBARDATA();
+            d.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+            if (SHAppBarMessage(5 /* ABM_GETTASKBARPOS */, ref d) == UIntPtr.Zero) return false;
+            int w = d.rc.R - d.rc.L, h = d.rc.B - d.rc.T;
+            if (w < 50 || h < 10) return false;
+
+            IntPtr hdc = GetDC(IntPtr.Zero);
+            if (hdc == IntPtr.Zero) return false;
+            Dictionary<int, ColorBin> bins = new Dictionary<int, ColorBin>();
+            try
+            {
+                int padY = Math.Max(2, h / 8);
+                int y0 = d.rc.T + padY, y1 = d.rc.B - padY - 1;
+                if (y1 < y0) y1 = y0;
+                int stepX = Math.Max(16, w / 60);
+                int stepY = Math.Max(4, (y1 - y0) / 4);
+                for (int y = y0; y <= y1; y += stepY)
+                {
+                    for (int x = d.rc.L + 2; x < d.rc.R - 2; x += stepX)
+                    {
+                        uint c = GetPixel(hdc, x, y);
+                        if (c == 0xFFFFFFFF) continue;
+                        int cr = (int)(c & 0xFF), cg = (int)((c >> 8) & 0xFF), cb = (int)((c >> 16) & 0xFF);
+                        int key = ((cr >> 3) << 10) | ((cg >> 3) << 5) | (cb >> 3);
+                        ColorBin bin;
+                        if (!bins.TryGetValue(key, out bin)) { bin = new ColorBin(); bins[key] = bin; }
+                        bin.Count++; bin.SumR += cr; bin.SumG += cg; bin.SumB += cb;
+                    }
+                }
+            }
+            finally { ReleaseDC(IntPtr.Zero, hdc); }
+
+            ColorBin best = null;
+            foreach (ColorBin bin in bins.Values)
+                if (best == null || bin.Count > best.Count) best = bin;
+            if (best == null || best.Count < 10) return false;
+            r = (int)Math.Round((double)best.SumR / best.Count);
+            g = (int)Math.Round((double)best.SumG / best.Count);
+            b = (int)Math.Round((double)best.SumB / best.Count);
+            return true;
+        }
+        catch { }
+        return false;
+    }
+
+    static int _publishedR = -1, _publishedG = -1, _publishedB = -1;
+    static void PublishTaskbarColor(int r, int g, int b)
+    {
+        if (r == _publishedR && g == _publishedG && b == _publishedB) return;
+        _publishedR = r; _publishedG = g; _publishedB = b;
+        try
+        {
+            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfobarTop");
+            if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "taskbar.color"), r + "," + g + "," + b);
+        }
+        catch { }
+    }
+
+    static DateTime _lastColorSample = DateTime.MinValue;
+    static void PublishTaskbarLook(bool force)
+    {
+        if (!force && (DateTime.UtcNow - _lastColorSample).TotalMilliseconds < 2500) return;
+        _lastColorSample = DateTime.UtcNow;
+        int r, g, b;
+        if (SampleTaskbarColor(out r, out g, out b)) PublishTaskbarColor(r, g, b);
+    }
+
     static int PhysicalHeight(RECT mon)
     {
         try
@@ -282,6 +363,7 @@ static class InfobarAppBar
 
             int tb = LogicalTaskbarHeight();
             if (tb > 0) { h = tb; PublishHeight(tb); }
+            PublishTaskbarLook(false);
 
             // Prefer the bar's own window position: it is authoritative even
             // when Rainmeter still reports the old monitor after a move.
@@ -339,6 +421,10 @@ static class InfobarAppBar
 
         _hwnd = CreateWindowEx(0, "InfobarAppBarWindow", "", WS_POPUP, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
         RegisterAndPosition();
+
+        // Sample the taskbar colour off the UI thread so it never delays the
+        // reservation or the message loop.
+        new Thread(delegate() { PublishTaskbarLook(true); }) { IsBackground = true }.Start();
 
         _removeEvent = new EventWaitHandle(false, EventResetMode.ManualReset, REMOVE_EVENT);
         _removeEvent.Reset();

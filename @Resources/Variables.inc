@@ -5,15 +5,19 @@
 ; ===================================================================
 
 ; ---- Colours (R,G,B,A) ----
-; 1 = tint the bar background with the current Windows accent colour (live).
+; 1 = match the live Windows taskbar/accent colour (sampled from the taskbar),
 ; 0 = use BgColor below instead.
 UseAccentColor=1
 BgColor=0,0,0,235
-; Filled in automatically from the Windows accent colour.
+; Filled in automatically from the Windows accent / taskbar.
 AccentColor=1,133,116
 BarFillColor=1,133,116,235
 TextColor=255,255,255,255
 TextDim=150,150,150,255
+; 1 = choose text colours from the bar background so they match and stay readable.
+AutoTextColor=1
+BarTextColor=255,255,255,255
+BarTextDim=255,255,255,170
 
 ; ---- Font ----
 FontFace=Segoe UI

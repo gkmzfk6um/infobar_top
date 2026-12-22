@@ -1,12 +1,21 @@
--- Reads the current Windows accent colour from [MeasureAccentRaw] and applies it
--- to the bar background (#BarFillColor#). The accent is stored by Windows as a
--- DWORD in 0xAABBGGRR order, so the low byte is red. Updates live when the
--- user changes their Windows accent colour.
+-- Matches the bar background to the live Windows taskbar/accent colour and
+-- picks matching text colours for contrast.
+--
+-- Background colour source (when UseAccentColor=1):
+--   1. %LOCALAPPDATA%\InfobarTop\taskbar.color - the dominant background colour
+--      sampled from the real Windows taskbar by InfobarAppBar.exe, so the bar
+--      matches the taskbar exactly (including its translucent accent tint).
+--   2. [MeasureAccentRaw] - the raw Windows accent colour, used as fallback.
+--   3. BgColor from Variables.inc when UseAccentColor=0.
 local lastFill = nil
+local lastText = nil
+local lastDim = nil
 local lastAccent = nil
 
 function Initialize()
   lastFill = nil
+  lastText = nil
+  lastDim = nil
   lastAccent = nil
 end
 
@@ -21,22 +30,49 @@ function GetAccent()
   return r, g, b
 end
 
-function Update()
-  local r, g, b = GetAccent()
-  if not r then return 0 end
+function GetTaskbarColor()
+  local base = os.getenv("LOCALAPPDATA")
+  if not base then return nil end
+  local f = io.open(base .. "\\InfobarTop\\taskbar.color", "r")
+  if not f then return nil end
+  local s = f:read("*all")
+  f:close()
+  local r, g, b = string.match(s or "", "(%d+)%s*,%s*(%d+)%s*,%s*(%d+)")
+  r, g, b = tonumber(r), tonumber(g), tonumber(b)
+  if not r or not g or not b then return nil end
+  if r < 0 or r > 255 or g < 0 or g > 255 or b < 0 or b > 255 then return nil end
+  return r, g, b
+end
 
-  local accent = r .. "," .. g .. "," .. b
-  if accent ~= lastAccent then
-    lastAccent = accent
-    SKIN:Bang("!SetVariable", "AccentColor", accent)
+function SetIfChanged(name, value, last)
+  if value ~= last then
+    SKIN:Bang("!SetVariable", name, value)
+  end
+  return value
+end
+
+function Update()
+  local ar, ag, ab = GetAccent()
+  if ar then
+    local accent = ar .. "," .. ag .. "," .. ab
+    if accent ~= lastAccent then
+      lastAccent = accent
+      SKIN:Bang("!SetVariable", "AccentColor", accent)
+    end
   end
 
   local useAccent = tonumber(SKIN:GetVariable("UseAccentColor", "1")) or 1
-  local fill
+  local r, g, b
   if useAccent ~= 0 then
-    local bg = SKIN:GetVariable("BgColor", "0,0,0,235")
-    local alpha = tonumber(string.match(bg, "(%d+)%s*$")) or 235
-    fill = string.format("%d,%d,%d,%d", r, g, b, alpha)
+    r, g, b = GetTaskbarColor()
+    if not r then r, g, b = ar, ag, ab end
+  end
+
+  local fill
+  if useAccent ~= 0 and r then
+    -- The sampled taskbar colour is already the final composited colour, so
+    -- draw it opaque to match the taskbar exactly.
+    fill = string.format("%d,%d,%d,255", r, g, b)
   else
     fill = SKIN:GetVariable("BgColor", "0,0,0,235")
   end
@@ -47,5 +83,39 @@ function Update()
     SKIN:Bang("!UpdateMeter", "*")
     SKIN:Bang("!Redraw")
   end
-  return r
+
+  local autoText = tonumber(SKIN:GetVariable("AutoTextColor", "1")) or 1
+  local textColor, dimColor
+  if useAccent ~= 0 and autoText ~= 0 and r then
+    -- Perceived brightness; choose light text on dark bars and dark on light.
+    local lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+    if lum > 0.58 then
+      textColor = "0,0,0,255"
+      dimColor = "0,0,0,170"
+    else
+      textColor = "255,255,255,255"
+      dimColor = "255,255,255,170"
+    end
+  else
+    textColor = SKIN:GetVariable("TextColor", "255,255,255,255")
+    dimColor = SKIN:GetVariable("TextDim", "150,150,150,255")
+  end
+
+  local changed = false
+  if textColor ~= lastText then
+    lastText = textColor
+    SKIN:Bang("!SetVariable", "BarTextColor", textColor)
+    changed = true
+  end
+  if dimColor ~= lastDim then
+    lastDim = dimColor
+    SKIN:Bang("!SetVariable", "BarTextDim", dimColor)
+    changed = true
+  end
+  if changed then
+    SKIN:Bang("!UpdateMeter", "*")
+    SKIN:Bang("!Redraw")
+  end
+
+  return r or 0
 end
