@@ -294,11 +294,8 @@ static class InfobarAppBar
         catch { }
     }
 
-    static DateTime _lastColorSample = DateTime.MinValue;
-    static void PublishTaskbarLook(bool force)
+    static void PublishTaskbarLook()
     {
-        if (!force && (DateTime.UtcNow - _lastColorSample).TotalMilliseconds < 2500) return;
-        _lastColorSample = DateTime.UtcNow;
         int r, g, b;
         if (SampleTaskbarColor(out r, out g, out b)) PublishTaskbarColor(r, g, b);
     }
@@ -363,7 +360,6 @@ static class InfobarAppBar
 
             int tb = LogicalTaskbarHeight();
             if (tb > 0) { h = tb; PublishHeight(tb); }
-            PublishTaskbarLook(false);
 
             // Prefer the bar's own window position: it is authoritative even
             // when Rainmeter still reports the old monitor after a move.
@@ -422,9 +418,9 @@ static class InfobarAppBar
         _hwnd = CreateWindowEx(0, "InfobarAppBarWindow", "", WS_POPUP, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
         RegisterAndPosition();
 
-        // Sample the taskbar colour off the UI thread so it never delays the
-        // reservation or the message loop.
-        new Thread(delegate() { PublishTaskbarLook(true); }) { IsBackground = true }.Start();
+        // Sample the taskbar colour once at startup (off the UI thread) so it
+        // never delays the reservation and stays stable while the taskbar hides.
+        new Thread(delegate() { PublishTaskbarLook(); }) { IsBackground = true }.Start();
 
         _removeEvent = new EventWaitHandle(false, EventResetMode.ManualReset, REMOVE_EVENT);
         _removeEvent.Reset();
